@@ -142,6 +142,23 @@ def test_auto_refresh_on_401(mock_get, mock_post, tmp_path):
     assert len(items) == 1
     assert client.access_token == "new_acc"
     assert client.refresh_token == "new_ref"
+    mock_post.assert_called_once_with(
+        "https://auth.trakt.tv/oauth/token",
+        json={
+            "refresh_token": "old_ref",
+            "client_id": "cid",
+            "client_secret": "csecret",
+            "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
+            "grant_type": "refresh_token",
+        },
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "trakt-api-version": "2",
+            "trakt-api-key": "cid",
+        },
+        timeout=30,
+    )
 
 
 def test_corrupted_cache_fallback(tmp_path):
@@ -702,3 +719,63 @@ def test_get_watched_movies(mock_get):
     watched = client.get_watched_movies()
     assert len(watched) == 1
     assert watched[0]["movie"]["ids"]["trakt"] == 777
+
+
+def test_build_refresh_token_payload_options():
+    from trakt_api import build_refresh_token_payload
+
+    with patch.dict("os.environ", {}, clear=True):
+        payload = build_refresh_token_payload(client_id="cid", refresh_token="rtok")
+        assert payload == {
+            "refresh_token": "rtok",
+            "client_id": "cid",
+            "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
+            "grant_type": "refresh_token",
+        }
+
+    with patch.dict("os.environ", {"TRAKT_REDIRECT_URI": "http://localhost:8080/callback"}):
+        payload_env = build_refresh_token_payload(
+            client_id="cid", refresh_token="rtok", client_secret="sec"
+        )
+        assert payload_env["redirect_uri"] == "http://localhost:8080/callback"
+        assert payload_env["client_secret"] == "sec"
+
+
+def test_try_refresh_token_without_client_secret_and_custom_auth_url(tmp_path):
+    token_file = tmp_path / "refreshed.json"
+    mock_resp = MagicMock(status_code=200)
+    mock_resp.json.return_value = {"access_token": "acc2", "refresh_token": "ref2"}
+
+    with patch.dict(
+        "os.environ",
+        {"TRAKT_AUTH_URL": "https://custom.auth.trakt.tv/"},
+        clear=True,
+    ):
+        client = TraktClient(
+            client_id="cid",
+            access_token="acc1",
+            refresh_token="ref1",
+            refreshed_tokens_file=str(token_file),
+            env_file="",
+        )
+        with patch.object(client.session, "post", return_value=mock_resp) as mock_post:
+            assert client._try_refresh_token() is True
+
+    mock_post.assert_called_once_with(
+        "https://custom.auth.trakt.tv/oauth/token",
+        json={
+            "refresh_token": "ref1",
+            "client_id": "cid",
+            "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
+            "grant_type": "refresh_token",
+        },
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "trakt-api-version": "2",
+            "trakt-api-key": "cid",
+        },
+        timeout=30,
+    )
+    assert client.access_token == "acc2"
+    assert client.refresh_token == "ref2"

@@ -11,34 +11,39 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
-from trakt_api import REFRESHED_TOKENS_FILE, update_env_file
+from trakt_api import (
+    REFRESHED_TOKENS_FILE,
+    TRAKT_AUTH_URL,
+    build_oauth_headers,
+    build_refresh_token_payload,
+    update_env_file,
+)
 
 load_dotenv()
 
-TRAKT_API_URL = "https://api.trakt.tv"
-CONTENT_TYPE_JSON = "application/json"
-JSON_HEADERS = {"Content-Type": CONTENT_TYPE_JSON}
+
+def _get_auth_url() -> str:
+    return os.getenv("TRAKT_AUTH_URL", TRAKT_AUTH_URL).rstrip("/")
 
 
-def refresh_oauth_token(client_id: str, client_secret: str, refresh_token: str) -> dict | None:
-    """Exchanges a refresh token for a new access token and refresh token via Trakt API."""
+def refresh_oauth_token(
+    client_id: str, client_secret: str | None, refresh_token: str
+) -> dict | None:
+    """Exchanges a refresh token for a new access token and refresh token via Trakt Auth API."""
     response = requests.post(
-        f"{TRAKT_API_URL}/oauth/token",
-        json={
-            "refresh_token": refresh_token,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
-            "grant_type": "refresh_token",
-        },
-        headers=JSON_HEADERS,
+        f"{_get_auth_url()}/oauth/token",
+        json=build_refresh_token_payload(
+            client_id=client_id,
+            refresh_token=refresh_token,
+            client_secret=client_secret,
+        ),
+        headers=build_oauth_headers(client_id),
         timeout=30,
     )
     if response.status_code == 200:
         return response.json()
-    else:
-        print(f"❌ Failed to refresh token: {response.status_code} - {response.text}")
-        return None
+    print(f"❌ Failed to refresh token: {response.status_code} - {response.text}")
+    return None
 
 
 def _get_credentials() -> tuple[str, str]:
@@ -89,11 +94,17 @@ def _handle_token_refresh(client_id: str, client_secret: str) -> None:
     if not token_data:
         sys.exit(1)
 
+    access_token = token_data.get("access_token")
+    refresh_token = token_data.get("refresh_token")
+    if not access_token or not refresh_token:
+        print("❌ Token refresh returned an incomplete response; keeping existing credentials.")
+        sys.exit(1)
+
     print("\n✅ Token refresh successful!")
     print("\nUpdate your .env file or environment variables with these values.")
     _save_tokens_to_env(
-        token_data.get("access_token", ""),
-        token_data.get("refresh_token", ""),
+        str(access_token),
+        str(refresh_token),
         create_if_missing=False,
     )
 
@@ -101,9 +112,9 @@ def _handle_token_refresh(client_id: str, client_secret: str) -> None:
 def _initiate_device_code(client_id: str) -> dict:
     print("\n--- Trakt Device Code Authorization ---")
     response = requests.post(
-        f"{TRAKT_API_URL}/oauth/device/code",
+        f"{_get_auth_url()}/oauth/device/code",
         json={"client_id": client_id},
-        headers=JSON_HEADERS,
+        headers=build_oauth_headers(client_id),
         timeout=30,
     )
     if response.status_code != 200:
@@ -126,10 +137,13 @@ def _prompt_user_authorization(data: dict) -> None:
 
 def _exchange_device_token(client_id: str, client_secret: str, device_code: str) -> None:
     print("Requesting access token...")
+    payload: dict[str, str] = {"code": device_code, "client_id": client_id}
+    if client_secret:
+        payload["client_secret"] = client_secret
     token_resp = requests.post(
-        f"{TRAKT_API_URL}/oauth/device/token",
-        json={"code": device_code, "client_id": client_id, "client_secret": client_secret},
-        headers=JSON_HEADERS,
+        f"{_get_auth_url()}/oauth/device/token",
+        json=payload,
+        headers=build_oauth_headers(client_id),
         timeout=30,
     )
 
@@ -140,6 +154,11 @@ def _exchange_device_token(client_id: str, client_secret: str, device_code: str)
     token_data = token_resp.json()
     access_token = token_data.get("access_token")
     refresh_token = token_data.get("refresh_token")
+    if not access_token or not refresh_token:
+        print(
+            "❌ Authorization returned an incomplete token response; keeping existing credentials."
+        )
+        return
 
     print("\n✅ Authorization successful!")
     print(f"TRAKT_ACCESS_TOKEN={access_token}")

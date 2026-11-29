@@ -97,11 +97,45 @@ def update_env_file(
 
 
 TRAKT_API_URL = "https://api.trakt.tv"
+TRAKT_AUTH_URL = "https://auth.trakt.tv"
+TRAKT_DEFAULT_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
+CONTENT_TYPE_JSON = "application/json"
 CACHE_FILE = ".show_cache.json"
 CACHE_TTL_HOURS = 24  # Cache ended/known show season data for 24 hours
 
 
 REFRESHED_TOKENS_FILE = ".trakt_refreshed_tokens.json"
+
+
+def build_oauth_headers(client_id: str) -> dict[str, str]:
+    """Build standard Trakt headers for OAuth requests."""
+    return {
+        "Content-Type": CONTENT_TYPE_JSON,
+        "Accept": CONTENT_TYPE_JSON,
+        "trakt-api-version": "2",
+        "trakt-api-key": client_id,
+    }
+
+
+def build_refresh_token_payload(
+    client_id: str,
+    refresh_token: str,
+    client_secret: str | None = None,
+    redirect_uri: str | None = None,
+) -> dict[str, str]:
+    """Build JSON payload for Trakt OAuth refresh token exchange."""
+    resolved_redirect = (
+        redirect_uri or os.getenv("TRAKT_REDIRECT_URI") or TRAKT_DEFAULT_REDIRECT_URI
+    )
+    payload: dict[str, str] = {
+        "refresh_token": refresh_token,
+        "client_id": client_id,
+        "redirect_uri": resolved_redirect,
+        "grant_type": "refresh_token",
+    }
+    if client_secret:
+        payload["client_secret"] = client_secret
+    return payload
 
 
 class TraktAPIError(Exception):
@@ -186,6 +220,8 @@ class TraktClient:
         self.client_secret = client_secret or os.getenv("TRAKT_CLIENT_SECRET")
         self.refresh_token = refresh_token or os.getenv("TRAKT_REFRESH_TOKEN")
         self.base_url = base_url.rstrip("/")
+        self.auth_url = os.getenv("TRAKT_AUTH_URL", TRAKT_AUTH_URL).rstrip("/")
+        self.redirect_uri = os.getenv("TRAKT_REDIRECT_URI", TRAKT_DEFAULT_REDIRECT_URI)
         self.cache_file = cache_file
         self.refreshed_tokens_file = refreshed_tokens_file
         self.env_file: str | None
@@ -203,7 +239,7 @@ class TraktClient:
 
     def _get_headers(self) -> dict[str, str]:
         headers = {
-            "Content-Type": "application/json",
+            "Content-Type": CONTENT_TYPE_JSON,
             "trakt-api-version": "2",
             "trakt-api-key": self.client_id,
         }
@@ -254,9 +290,34 @@ class TraktClient:
             except Exception as e:
                 logger.warning(f"Could not write to GITHUB_OUTPUT: {e}")
 
+    def _apply_refreshed_tokens(self, data: dict[str, Any]) -> bool:
+        new_access_token = data.get("access_token")
+        new_refresh_token = data.get("refresh_token")
+        if not new_access_token or not new_refresh_token:
+            self._refresh_failed = True
+            logger.warning(
+                "Automatic token refresh returned an incomplete token response; keeping existing credentials."
+            )
+            return False
+        self.access_token = new_access_token
+        self.refresh_token = new_refresh_token
+        self._refresh_failed = False
+        logger.info("✅ Successfully refreshed Trakt OAuth access token!")
+        self._save_refreshed_tokens()
+        return True
+
+    def _handle_refresh_error(self, response: requests.Response) -> None:
+        self._refresh_failed = True
+        logger.warning(f"Automatic token refresh failed ({response.status_code}): {response.text}")
+        if response.status_code in (400, 401):
+            logger.warning(
+                "Trakt OAuth refresh token is invalid or expired. "
+                "Re-authenticate by running: uv run auth.py"
+            )
+
     def _try_refresh_token(self) -> bool:
-        """Attempt to automatically refresh access token if client_secret & refresh_token are present."""
-        if self._refresh_failed or not self.client_secret or not self.refresh_token:
+        """Attempt to automatically refresh access token if refresh_token is present."""
+        if self._refresh_failed or not self.refresh_token:
             return False
 
         logger.info(
@@ -265,44 +326,20 @@ class TraktClient:
         try:
             requester = self.session if self.session is not None else requests
             response = requester.post(
-                f"{self.base_url}/oauth/token",
-                json={
-                    "refresh_token": self.refresh_token,
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                    "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
-                    "grant_type": "refresh_token",
-                },
-                headers={"Content-Type": "application/json"},
+                f"{self.auth_url}/oauth/token",
+                json=build_refresh_token_payload(
+                    client_id=self.client_id,
+                    refresh_token=self.refresh_token,
+                    client_secret=self.client_secret,
+                    redirect_uri=self.redirect_uri,
+                ),
+                headers=build_oauth_headers(self.client_id),
                 timeout=30,
             )
             if response.status_code == 200:
-                data = response.json()
-                new_access_token = data.get("access_token")
-                new_refresh_token = data.get("refresh_token")
-                if not new_access_token or not new_refresh_token:
-                    self._refresh_failed = True
-                    logger.warning(
-                        "Automatic token refresh returned an incomplete token response; keeping existing credentials."
-                    )
-                    return False
-                self.access_token = new_access_token
-                self.refresh_token = new_refresh_token
-                self._refresh_failed = False
-                logger.info("✅ Successfully refreshed Trakt OAuth access token!")
-                self._save_refreshed_tokens()
-                return True
-            else:
-                self._refresh_failed = True
-                logger.warning(
-                    f"Automatic token refresh failed ({response.status_code}): {response.text}"
-                )
-                if response.status_code in (400, 401):
-                    logger.warning(
-                        "Trakt OAuth refresh token is invalid or expired. "
-                        "Re-authenticate by running: uv run auth.py"
-                    )
-                return False
+                return self._apply_refreshed_tokens(response.json())
+            self._handle_refresh_error(response)
+            return False
         except Exception as e:
             self._refresh_failed = True
             logger.warning(f"Error during automatic token refresh: {e}")

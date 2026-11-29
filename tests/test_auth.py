@@ -89,9 +89,26 @@ def test_refresh_oauth_token_success():
     mock_resp.status_code = 200
     mock_resp.json.return_value = {"access_token": "new_acc", "refresh_token": "new_ref"}
 
-    with patch("requests.post", return_value=mock_resp):
+    with patch("requests.post", return_value=mock_resp) as mock_post:
         res = auth.refresh_oauth_token("cid", "csecret", "reftok")
         assert res == {"access_token": "new_acc", "refresh_token": "new_ref"}
+        mock_post.assert_called_once_with(
+            "https://auth.trakt.tv/oauth/token",
+            json={
+                "refresh_token": "reftok",
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
+                "grant_type": "refresh_token",
+            },
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "trakt-api-version": "2",
+                "trakt-api-key": "cid",
+            },
+            timeout=30,
+        )
 
 
 def test_refresh_oauth_token_failure(capsys):
@@ -260,3 +277,66 @@ def test_save_tokens_to_env_keeps_refreshed_file_on_write_error(tmp_path, capsys
 
     assert stale_tokens.exists()
     assert "Could not automatically update" in capsys.readouterr().out
+
+
+def test_auth_device_flow_uses_auth_host(capsys):
+    device_code_resp = MagicMock()
+    device_code_resp.status_code = 200
+    device_code_resp.json.return_value = {
+        "device_code": "dcode",
+        "user_code": "ucode",
+        "verification_url": "https://auth.trakt.tv/activate",
+        "expires_in": 600,
+    }
+
+    token_resp = MagicMock()
+    token_resp.status_code = 200
+    token_resp.json.return_value = {"access_token": "acc_tok", "refresh_token": "ref_tok"}
+
+    with (
+        patch.dict("os.environ", {"TRAKT_CLIENT_ID": "cid", "TRAKT_CLIENT_SECRET": "csecret"}),
+        patch("requests.post", side_effect=[device_code_resp, token_resp]) as mock_post,
+        patch("builtins.input", return_value=""),
+    ):
+        auth.main([])
+
+    assert mock_post.call_count == 2
+    assert mock_post.call_args_list[0].args[0] == "https://auth.trakt.tv/oauth/device/code"
+    assert mock_post.call_args_list[1].args[0] == "https://auth.trakt.tv/oauth/device/token"
+    assert "https://auth.trakt.tv/activate" in capsys.readouterr().out
+
+
+def test_auth_incomplete_token_responses(tmp_path, capsys):
+    env_file = tmp_path / ".env"
+    env_file.write_text("TRAKT_ACCESS_TOKEN=keep_acc\nTRAKT_REFRESH_TOKEN=keep_ref\n")
+
+    # Incomplete refresh response exits with code 1 and keeps existing .env
+    with (
+        patch.dict(
+            "os.environ",
+            {
+                "TRAKT_CLIENT_ID": "cid",
+                "TRAKT_CLIENT_SECRET": "csecret",
+                "TRAKT_REFRESH_TOKEN": "rtok",
+                "ENV_FILE": str(env_file),
+            },
+        ),
+        patch("auth.refresh_oauth_token", return_value={"access_token": "only_acc"}),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        auth.main(["--refresh"])
+    assert exc_info.value.code == 1
+    assert "incomplete response" in capsys.readouterr().out
+    assert "TRAKT_ACCESS_TOKEN=keep_acc\n" in env_file.read_text(encoding="utf-8")
+
+    # Incomplete device token response keeps existing .env
+    token_resp = MagicMock()
+    token_resp.status_code = 200
+    token_resp.json.return_value = {"access_token": "only_acc"}
+    with (
+        patch.dict("os.environ", {"ENV_FILE": str(env_file)}),
+        patch("requests.post", return_value=token_resp),
+    ):
+        auth._exchange_device_token("cid", "csecret", "dcode")
+    assert "incomplete token response" in capsys.readouterr().out
+    assert "TRAKT_ACCESS_TOKEN=keep_acc\n" in env_file.read_text(encoding="utf-8")
