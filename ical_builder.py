@@ -233,7 +233,7 @@ def _safe_runtime(val: Any, default: int) -> int:
             parsed = int(val)
             if parsed > 0:
                 return parsed
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         pass
     return default
 

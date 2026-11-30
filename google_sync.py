@@ -30,7 +30,7 @@ SCOPES = [
 ]
 SERVICE_ACCOUNT_FILE = "service_account.json"
 CREDENTIALS_FILE = "credentials.json"
-TOKEN_FILE = "token.json"
+TOKEN_FILE = "token.json"  # noqa: S105
 DEFAULT_CALENDAR_NAME = "Trakt Calendar"
 EVENT_CHANGE_NOTIFICATION_TYPES = frozenset(
     {

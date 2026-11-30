@@ -1,7 +1,8 @@
 {
-    "sonarlint.connectedMode.project": {
-        "connectionId": "noahffiliation",
-        "projectKey": "Noahffiliation_trakt-calendar"
-    },
-    "python.analysis.autoImportCompletions": true
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.analysis.autoImportCompletions": true,
+  "sonarlint.connectedMode.project": {
+    "connectionId": "noahffiliation",
+    "projectKey": "Noahffiliation_trakt-calendar"
+  }
 }
