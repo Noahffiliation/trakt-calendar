@@ -16,3 +16,9 @@ tests
 *.ics
 credentials.json
 service_account.json
+build
+artifacts
+.scannerwork
+.mypy_cache
+.ruff_cache
+workflow.sh
