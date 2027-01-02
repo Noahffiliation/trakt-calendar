@@ -527,12 +527,10 @@ def _upsert_single_event(
             logger.debug(
                 f"Event with UID '{uid}' already exists in calendar, attempting patch fallback..."
             )
-            existing_list = (
-                service.events()
-                .list(calendarId=calendar_id, iCalUID=uid, showDeleted=True)
-                .execute(num_retries=3)
-                .get("items", [])
+            existing_req = service.events().list(
+                calendarId=calendar_id, iCalUID=uid, showDeleted=True
             )
+            existing_list = existing_req.execute(num_retries=3).get("items", [])
             if existing_list:
                 body_with_status.setdefault("attendees", [])
                 service.events().patch(
